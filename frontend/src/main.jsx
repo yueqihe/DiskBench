@@ -325,11 +325,30 @@ function formatPowerOnTime(value) {
   return days > 0 ? `${formatInteger(days)} 天 ${hours % 24} 小时` : `${hours} 小时`;
 }
 
+function emmcRemainingRange(code) {
+  if (code === 11) return "0%";
+  if (Number.isInteger(code) && code >= 1 && code <= 10) return `${100 - code * 10}–${110 - code * 10}%`;
+  return "未提供";
+}
+
+function emmcSpareStatus(code) {
+  return ({ 1: ["正常", "success"], 2: ["预警", "warning"], 3: ["紧急", "danger"] })[code] || ["未提供", "neutral"];
+}
+
 function smartStatusMeta(disk) {
+  if (disk.emmcHealth) {
+    const { lifeTimeA, lifeTimeB, preEol } = disk.emmcHealth;
+    if (lifeTimeA === 11 || lifeTimeB === 11) return ["磨损超限", "danger"];
+    const [label, tone] = emmcSpareStatus(preEol);
+    if (preEol) return [`备用块${label}`, tone];
+    if (lifeTimeA || lifeTimeB) return ["有磨损读数", "neutral"];
+    return ["未提供寿命数据", "neutral"];
+  }
   if (disk.smartStatus === "standby") return ["休眠中", "neutral"];
   if (!disk.smartAvailable || disk.smartStatus === "unavailable") return ["不可用", "neutral"];
-  if (disk.smartStatus === "passed") return ["正常", "success"];
   if (disk.smartStatus === "failed") return ["警告", "danger"];
+  if (disk.rotational && [disk.reallocatedSectors, disk.pendingSectors, disk.uncorrectableSectors, disk.reportedUncorrectable].some((count) => count > 0)) return ["有扇区告警", "warning"];
+  if (disk.smartStatus === "passed") return ["正常", "success"];
   return ["未知", "neutral"];
 }
 
@@ -400,7 +419,15 @@ function DiskDetails({ disk, showHealth = true, smartCache }) {
     if (showHealth) smartCache.load(disk);
   }, [smartCache, diskKey, showHealth]);
   const [smartLabel, smartTone] = smartStatusMeta(disk);
-  const criticalRows = criticalAttributeRows(disk);
+  const emmc = disk.emmcHealth;
+  const criticalRows = emmc ? [] : criticalAttributeRows(disk);
+  const [spareLabel, spareTone] = emmcSpareStatus(emmc?.preEol);
+  const wearUsed = disk.percentageUsed;
+  const wearRemaining = Number.isFinite(wearUsed) ? `${Math.max(0, 100 - wearUsed)}%` : "未提供";
+  const wearHint = disk.rotational ? "机械硬盘通过 SMART 和扇区告警评估健康，无法用百分比预测剩余寿命。" : Number.isFinite(wearUsed)
+    ? `设备报告的额定耐久度已使用 ${wearUsed}%`
+    : "设备未提供可识别的耐久度百分比";
+  const diskKind = { emmc: "eMMC", sd: "SD", mmc: "MMC", nvme: "NVMe SSD" }[disk.transport] || (disk.rotational ? "HDD" : "SSD");
   const mountpoints = Array.isArray(disk.mountpoints)
     ? disk.mountpoints.filter((mountpoint) => typeof mountpoint === "string" && mountpoint)
     : [];
@@ -408,7 +435,7 @@ function DiskDetails({ disk, showHealth = true, smartCache }) {
     <dl className="device-specs">
       <div><dt>型号</dt><dd data-tooltip={disk.model || "未知型号"}>{disk.model || "未知型号"}</dd></div>
       <div><dt>容量</dt><dd>{formatBytes(disk.size)}</dd></div>
-      <div><dt>接口</dt><dd>{disk.transport?.toUpperCase() || "-"}</dd></div>
+      <div><dt>接口</dt><dd>{emmc ? "eMMC" : disk.transport?.toUpperCase() || "-"}</dd></div>
       <div><dt>固件版本</dt><dd data-tooltip={disk.firmware || "未提供"}>{disk.firmware || "-"}</dd></div>
       <div><dt>序列号</dt><dd data-tooltip={disk.serial || "未提供"}>{disk.serial || "未提供"}</dd></div>
       <div><dt>挂载位置</dt><dd data-tooltip={mountpoints.join(", ")}>{mountpoints.length ? mountpoints.join(", ") : "未挂载"}</dd></div>
@@ -417,14 +444,18 @@ function DiskDetails({ disk, showHealth = true, smartCache }) {
       <div><dt>系统访问</dt><dd>{disk.readOnly ? "只读" : "可读写"}</dd></div>
     </dl>
     {showHealth && <div className="device-health">
-      <dl className="health-metrics">
+      {emmc ? <dl className="health-metrics">
+        <div><dt>剩余耐久度 A</dt><dd className={emmc.lifeTimeA === 11 ? "value-danger" : ""} data-tooltip={emmc.lifeTimeA === 11 ? "A 类闪存已超过额定耐久度" : "A 类闪存剩余的额定耐久度，设备以每 10% 一档上报"}>{emmcRemainingRange(emmc.lifeTimeA)}</dd></div>
+        <div><dt>剩余耐久度 B</dt><dd className={emmc.lifeTimeB === 11 ? "value-danger" : ""} data-tooltip={emmc.lifeTimeB === 11 ? "B 类闪存已超过额定耐久度" : "B 类闪存剩余的额定耐久度，设备以每 10% 一档上报"}>{emmcRemainingRange(emmc.lifeTimeB)}</dd></div>
+        <div><dt>备用块状态</dt><dd className={`smart-value ${spareTone}`} data-tooltip="设备报告的备用块消耗预警（PRE_EOL_INFO）">{spareLabel}</dd></div>
+      </dl> : <dl className="health-metrics">
         <div><dt>SMART 健康</dt><dd className={`smart-value ${smartTone}`}>{smartLabel}</dd></div>
         <div><dt>当前温度</dt><dd>{Number.isFinite(disk.temperatureC) ? `${disk.temperatureC} °C` : "-"}</dd></div>
         <div><dt>通电时间</dt><dd>{formatPowerOnTime(disk.powerOnHours)}</dd></div>
         <div><dt>通电次数</dt><dd>{Number.isFinite(disk.powerCycles) ? `${formatInteger(disk.powerCycles)} 次` : "-"}</dd></div>
         <div><dt>累计写入</dt><dd>{formatBytes(disk.bytesWritten)}</dd></div>
-        <div><dt>寿命已使用</dt><dd>{Number.isFinite(disk.percentageUsed) ? `${disk.percentageUsed}%` : "-"}</dd></div>
-      </dl>
+        <div><dt>{disk.rotational ? "寿命预估" : "耐久度剩余"}</dt><dd className={wearUsed >= 100 ? "value-danger" : ""} data-tooltip={wearHint}>{wearRemaining}</dd></div>
+      </dl>}
       {criticalRows.length > 0 && <div className="critical-metrics">
         <dl className="health-metrics">
           {criticalRows.map(([label, value, hint]) => <div key={label}>
@@ -435,8 +466,8 @@ function DiskDetails({ disk, showHealth = true, smartCache }) {
       </div>}
       <div className="disk-state">
         {disk.isSystem && <span className="badge badge-warning"><AlertTriangle size={13} /> 系统盘</span>}
-        <span className="badge badge-neutral">{disk.rotational ? "HDD" : "SSD"}</span>
-        <button type="button" className={`badge badge-${smartTone} smart-info-button`} aria-haspopup="dialog" data-tooltip="查看原始 SMART 信息" onClick={() => setSmartOpen(true)}><ShieldCheck size={13} aria-hidden="true" /> SMART 信息</button>
+        <span className="badge badge-neutral">{diskKind}</span>
+        <button type="button" className={`badge badge-${smartTone} smart-info-button`} aria-haspopup="dialog" data-tooltip={emmc ? "查看 eMMC 原始寿命字段" : "查看原始 SMART 信息"} onClick={() => setSmartOpen(true)}><ShieldCheck size={13} aria-hidden="true" /> {emmc ? "寿命信息" : "SMART 信息"}</button>
       </div>
     </div>}
     {smartOpen && <SmartInfoDialog disk={disk} state={smartState} onRefresh={() => smartCache.load(disk, true)} onClose={() => setSmartOpen(false)} />}
@@ -986,15 +1017,16 @@ function ScanEvidenceDetails({ diagnostics, status }) {
 
 function SmartInfoDialog({ disk, state, onRefresh, onClose }) {
   const report = state.report;
-  return <ScanResultDialog title="原始 SMART 信息" className="smart-report-dialog" onClose={onClose} actions={
+  const title = disk.emmcHealth ? "eMMC 原始寿命信息" : "原始 SMART 信息";
+  return <ScanResultDialog title={title} className="smart-report-dialog" onClose={onClose} actions={
     <button type="button" className="button secondary" disabled={state.loading} onClick={onRefresh}><RefreshCw size={15} aria-hidden="true" />{state.error ? "重试" : "刷新"}</button>
   }>
     <p className="smart-report-meta">{report?.model || disk.model} · {disk.path}{report?.capturedAt && <span>{formatTime(report.capturedAt)}</span>}</p>
-    {state.loading && <p className="smart-report-loading" role="status"><LoaderCircle size={18} className="spin" aria-hidden="true" />正在读取 SMART 信息…</p>}
+    {state.loading && <p className="smart-report-loading" role="status"><LoaderCircle size={18} className="spin" aria-hidden="true" />正在读取设备信息…</p>}
     {state.error && <p className="inline-alert danger" role="alert">{errorMessage(state.error)}</p>}
     {report?.mock && <p className="scan-record-note">本地演示数据，未查询真实硬盘。</p>}
     {report?.warning && <p className="inline-alert" role="status">{report.warning}</p>}
-    {report && <pre className="smart-report-output" tabIndex={0} aria-label="SMART 原始输出">{report.output}</pre>}
+    {report && <pre className="smart-report-output" tabIndex={0} aria-label={title}>{report.output}</pre>}
   </ScanResultDialog>;
 }
 

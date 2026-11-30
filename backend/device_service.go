@@ -74,14 +74,15 @@ type Disk struct {
 	PartitionTableUnknown bool     `json:"partitionTableUnknown"`
 	IsSystem              bool     `json:"isSystem"`
 
-	SmartAvailable bool     `json:"smartAvailable"`
-	SmartStatus    string   `json:"smartStatus"`
-	Firmware       *string  `json:"firmware,omitempty"`
-	TemperatureC   *float64 `json:"temperatureC,omitempty"`
-	PowerOnHours   *float64 `json:"powerOnHours,omitempty"`
-	PowerCycles    *float64 `json:"powerCycles,omitempty"`
-	BytesWritten   *int64   `json:"bytesWritten,omitempty"`
-	PercentageUsed *float64 `json:"percentageUsed,omitempty"`
+	SmartAvailable bool        `json:"smartAvailable"`
+	SmartStatus    string      `json:"smartStatus"`
+	Firmware       *string     `json:"firmware,omitempty"`
+	TemperatureC   *float64    `json:"temperatureC,omitempty"`
+	PowerOnHours   *float64    `json:"powerOnHours,omitempty"`
+	PowerCycles    *float64    `json:"powerCycles,omitempty"`
+	BytesWritten   *int64      `json:"bytesWritten,omitempty"`
+	PercentageUsed *float64    `json:"percentageUsed,omitempty"`
+	EmmcHealth     *emmcHealth `json:"emmcHealth,omitempty"`
 
 	// Critical media attributes: the first line of bad-sector detection.
 	ReallocatedSectors    *int64 `json:"reallocatedSectors,omitempty"`    // ATA 5
@@ -142,7 +143,10 @@ func (d *Disk) applySmart(s SmartData) {
 	d.PowerOnHours = s.PowerOnHours
 	d.PowerCycles = s.PowerCycles
 	d.BytesWritten = s.BytesWritten
-	d.PercentageUsed = s.PercentageUsed
+	d.PercentageUsed = nil
+	if !d.Rotational {
+		d.PercentageUsed = s.PercentageUsed
+	}
 	d.ReallocatedSectors = s.ReallocatedSectors
 	d.PendingSectors = s.PendingSectors
 	d.UncorrectableSectors = s.UncorrectableSectors
@@ -396,8 +400,10 @@ func finiteNumber(values ...interface{}) *float64 {
 }
 
 type smartAttribute struct {
-	ID  int64       `json:"id"`
-	Raw interface{} `json:"raw"`
+	ID    int64       `json:"id"`
+	Name  string      `json:"name"`
+	Value interface{} `json:"value"`
+	Raw   interface{} `json:"raw"`
 }
 
 type smartctlRawValue struct {
@@ -433,6 +439,18 @@ type smartctlOutput struct {
 		MediaErrors              interface{} `json:"media_errors"`
 		CriticalWarning          interface{} `json:"critical_warning"`
 	} `json:"nvme_smart_health_information_log"`
+	AtaDeviceStatistics *struct {
+		Pages []struct {
+			Number int `json:"number"`
+			Table  []struct {
+				Offset int         `json:"offset"`
+				Value  interface{} `json:"value"`
+				Flags  struct {
+					Valid bool `json:"valid"`
+				} `json:"flags"`
+			} `json:"table"`
+		} `json:"pages"`
+	} `json:"ata_device_statistics"`
 	AtaSmartAttributes *struct {
 		Table []smartAttribute `json:"table"`
 	} `json:"ata_smart_attributes"`
@@ -469,6 +487,10 @@ func smartCacheKey(disk Disk) string {
 }
 
 func parseSmartctlJson(output string, logicalSectorSize int64) (SmartData, error) {
+	return parseSmartctlData(output, logicalSectorSize, false)
+}
+
+func parseSmartctlData(output string, logicalSectorSize int64, optionalSSDLog bool) (SmartData, error) {
 	var data smartctlOutput
 	if err := json.Unmarshal([]byte(output), &data); err != nil {
 		return SmartData{}, err
@@ -518,8 +540,13 @@ func parseSmartctlJson(output string, logicalSectorSize int64) (SmartData, error
 	commandUnavailable := false
 	standby := false
 	if data.Smartctl != nil && data.Smartctl.ExitStatus != nil {
-		commandUnavailable = (*data.Smartctl.ExitStatus & smartctlUnavailableExitMask) != 0
-		if *data.Smartctl.ExitStatus&(1<<1) != 0 {
+		status := *data.Smartctl.ExitStatus
+		commandUnavailable = (status & smartctlUnavailableExitMask) != 0
+		// An optional log can fail even when the primary health data was read.
+		if optionalSSDLog && passed != nil && status&((1<<0)|(1<<1)) == 0 {
+			commandUnavailable = false
+		}
+		if status&(1<<1) != 0 {
 			for _, message := range data.Smartctl.Messages {
 				text := strings.ToLower(message.String)
 				if strings.Contains(text, "standby") || strings.Contains(text, "sleep") {
@@ -562,7 +589,14 @@ func parseSmartctlJson(output string, logicalSectorSize int64) (SmartData, error
 		bytesWritten = &v
 	}
 
-	percentageUsed := finiteNumber(nvmePercentageUsed)
+	var percentageUsed *float64
+	if smartAvailable && !standby {
+		if nvme != nil {
+			percentageUsed = wearPercent(nvmePercentageUsed, 255)
+		} else {
+			percentageUsed = ataPercentageUsed(&data)
+		}
+	}
 
 	return SmartData{
 		SmartAvailable: smartAvailable,
@@ -630,10 +664,15 @@ func readSmartData(disk Disk, findExe func(string) string, nowFn func() time.Tim
 	}
 	smartCache.Unlock()
 
-	stdout, _ := execute(exe, []string{"--all", "--json", "--nocheck=standby", disk.Path})
+	args := []string{"--all", "--json", "--nocheck=standby"}
+	readSSDLog := !disk.Rotational && !strings.EqualFold(disk.Transport, "nvme")
+	if readSSDLog {
+		args = append(args, "--log=ssd")
+	}
+	stdout, _ := execute(exe, append(args, disk.Path))
 	value := unavailable
 	if strings.TrimSpace(stdout) != "" {
-		if parsed, err := parseSmartctlJson(stdout, disk.LogicalSectorSize); err == nil {
+		if parsed, err := parseSmartctlData(stdout, disk.LogicalSectorSize, readSSDLog); err == nil {
 			value = parsed
 		}
 	}
@@ -1101,7 +1140,10 @@ func listDisks(findExe func(string) string) ([]Disk, error) {
 		wg.Add(1)
 		go func(idx int) {
 			defer wg.Done()
-			disks[idx].applySmart(readSmartData(disks[idx], findExe, time.Now, execSmartctl))
+			disk := &disks[idx]
+			if !readMMCDiskHealth(disk, "/sys/class/block") {
+				disk.applySmart(readSmartData(*disk, findExe, time.Now, execSmartctl))
+			}
 		}(i)
 	}
 	wg.Wait()

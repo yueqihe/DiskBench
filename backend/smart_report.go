@@ -33,6 +33,9 @@ func readSmartReport(disk Disk, findExe func(string) string, execute smartExecut
 	if !safeDevicePattern.MatchString(disk.Path) {
 		return SmartReport{}, newJobError("设备路径无效", "INVALID_ARGUMENT", 400)
 	}
+	if disk.EmmcHealth != nil {
+		return emmcSmartReport(disk, false), nil
+	}
 	exe := findExe("smartctl")
 	if exe == "" {
 		return SmartReport{}, newJobError("系统未安装 smartctl，无法读取原始 SMART 信息", "SMART_UNAVAILABLE", 503)
@@ -56,7 +59,34 @@ func readSmartReport(disk Disk, findExe func(string) string, execute smartExecut
 	return report, nil
 }
 
+func emmcSmartReport(disk Disk, mock bool) SmartReport {
+	var out strings.Builder
+	if mock {
+		out.WriteString("本地演示数据（未查询真实硬盘）\n\n")
+	}
+	fmt.Fprintf(&out, "eMMC EXT_CSD\nDevice: %s\n\n", disk.Path)
+	health := disk.EmmcHealth
+	for _, field := range []struct {
+		name string
+		code byte
+	}{
+		{"DEVICE_LIFE_TIME_EST_TYP_A", health.LifeTimeA},
+		{"DEVICE_LIFE_TIME_EST_TYP_B", health.LifeTimeB},
+		{"PRE_EOL_INFO", health.PreEOL},
+	} {
+		if field.code == 0 {
+			fmt.Fprintf(&out, "%s: 未提供\n", field.name)
+		} else {
+			fmt.Fprintf(&out, "%s: 0x%02x\n", field.name, field.code)
+		}
+	}
+	return SmartReport{Device: disk.Path, Model: disk.Model, Serial: disk.Serial, CapturedAt: isoTime(time.Now()), Output: out.String(), Mock: mock}
+}
+
 func mockSmartReport(disk Disk) SmartReport {
+	if disk.EmmcHealth != nil {
+		return emmcSmartReport(disk, true)
+	}
 	value := func(n *int64) string {
 		if n == nil {
 			return "-"

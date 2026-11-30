@@ -188,6 +188,7 @@ dd { margin: 5px 0 0; color: var(--text); font-size: 13px; font-weight: 500; }
 .critical-metrics .health-metrics { grid-template-columns: none; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 10px 12px; }
 .smart-value.success { color: var(--text); }
 .smart-value.danger { color: #b93434; }
+.smart-value.warning { color: var(--danger); }
 .smart-value.neutral { color: var(--muted); }
 .disk-state { display: flex; flex-wrap: wrap; justify-content: flex-start; gap: 6px; }
 .compact-disk-summary { display: none; }

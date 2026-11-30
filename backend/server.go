@@ -134,9 +134,16 @@ func defaultMockDisks() []Disk {
 			Rotational: false, ReadOnly: false, Mountpoints: []string{}, IsSystem: false,
 			SmartAvailable: true, SmartStatus: "passed", Firmware: &fw3,
 			TemperatureC: floatPtr(31), PowerOnHours: floatPtr(4280), PowerCycles: floatPtr(488),
-			BytesWritten: intPtr(32_180_000_000_000), PercentageUsed: nil,
+			BytesWritten: intPtr(32_180_000_000_000), PercentageUsed: floatPtr(12),
 			ReallocatedSectors: intPtr(2), PendingSectors: intPtr(3),
 			UncorrectableSectors: intPtr(0), ReportedUncorrectable: intPtr(1),
+		},
+		{
+			ID: "/dev/mmcblk0", Name: "mmcblk0", Path: "/dev/mmcblk0", Size: 64000000000,
+			Model: "演示 eMMC 64 GB", Serial: "DEMO-EMMC-0001", Transport: "emmc",
+			LogicalSectorSize: 512, PhysicalSectorSize: 4096,
+			Mountpoints: []string{}, EmmcHealth: &emmcHealth{LifeTimeA: 3, LifeTimeB: 5, PreEOL: 2},
+			SmartStatus: "unavailable",
 		},
 	}
 }

@@ -4,6 +4,7 @@ Run after building both architectures. This only reads packages and writes a
 local audit report; it never starts the app or performs disk tests.
 """
 
+import argparse
 import base64
 import hashlib
 import io
@@ -117,13 +118,15 @@ def elf_sections(data):
     return [names[int.from_bytes(data[offset + i * entry_size:offset + i * entry_size + 4], "little"):].split(b"\0", 1)[0] for i in range(count)]
 
 
-def audit_fpk(arch, label, platform, machine):
-    fpk = ROOT / f"diskbench-{label}-{VERSION}.fpk"
+def audit_fpk(arch, label, platform, machine, *, package_dir=ROOT, unsigned=False):
+    fpk = package_dir / f"diskbench-{label}-{VERSION}.fpk"
     outer = archive_files(fpk.read_bytes())
-    expected_outer = OUTER_FILES | SIGNING_FILES
+    expected_outer = OUTER_FILES if unsigned else OUTER_FILES | SIGNING_FILES
     require(outer.keys() == expected_outer, "Unexpected outer files: " + str(set(outer) ^ expected_outer))
-    verify_signing_metadata(outer)
+    if not unsigned:
+        verify_signing_metadata(outer)
     manifest = fields(outer["manifest"])
+    require(manifest["appname"] == "diskbench", "Wrong application ID")
     require(manifest["version"] == VERSION and manifest["platform"] == platform, "Wrong version/platform")
     require(manifest["maintainer"] == manifest["distributor"] == "情深深雨蒙蒙", "Wrong developer")
     require(manifest["maintainer_url"] == manifest["distributor_url"] == "https://github.com/yueqihe", "Wrong developer URL")
@@ -184,7 +187,7 @@ def audit_fpk(arch, label, platform, machine):
         "file": fpk.name, "version": VERSION, "architecture": arch, "bytes": fpk.stat().st_size,
         "sha256": hashlib.sha256(fpk.read_bytes()).hexdigest(), "outerFileCount": len(outer),
         "payloadFileCount": len(payload), "elfFileCount": len(elf_files),
-        "licenseFileCount": len(LICENSE_FILES), "signed": True, "checks": "PASS",
+        "licenseFileCount": len(LICENSE_FILES), "signed": not unsigned, "checks": "PASS",
     }
 
 
@@ -216,12 +219,22 @@ def audit_sources():
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--package-dir", type=pathlib.Path, default=ROOT, help="Directory containing both FPKs")
+    parser.add_argument("--unsigned", action="store_true", help="Require packages without signing metadata or certificates")
+    args = parser.parse_args()
     report = {
-        "packages": [audit_fpk("amd64", "x86_64", "x86", 62), audit_fpk("arm64", "arm64", "arm", 183)],
+        "packages": [
+            audit_fpk(arch, label, platform, machine, package_dir=args.package_dir, unsigned=args.unsigned)
+            for arch, label, platform, machine in (("amd64", "x86_64", "x86", 62), ("arm64", "arm64", "arm", 183))
+        ],
         "thirdPartySources": audit_sources(),
-        "scope": "Exact file allowlist, current static assets/runtime/licenses, APNG dimensions and frames, fnpack signature metadata and signed checksums, ELF architectures, build privacy flags, credential patterns and source archive hashes. No NAS installation or hardware I/O performed.",
+        "scope": "Exact file allowlist, current static assets/runtime/licenses, APNG dimensions and frames, "
+                 + ("absence of signing metadata and certificates, " if args.unsigned else "fnpack signature metadata and signed checksums, ")
+                 + "ELF architectures, build privacy flags, credential patterns and source archive hashes. No NAS installation or hardware I/O performed.",
     }
-    destination = ROOT / ".tools" / f"release-{VERSION}-content-audit.json"
+    suffix = "-unsigned" if args.unsigned else ""
+    destination = ROOT / ".tools" / f"release-{VERSION}{suffix}-content-audit.json"
     destination.parent.mkdir(parents=True, exist_ok=True)
     destination.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(report, ensure_ascii=False, indent=2))

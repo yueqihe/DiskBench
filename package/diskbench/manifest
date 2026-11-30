@@ -1,7 +1,7 @@
 appname=diskbench
-version=0.1.37
+version=0.1.39
 display_name=Disk Bench
-desc=fnOS 硬盘健康与性能检测工具，支持 SMART 信息、快速与全盘扫描、异常扇区定位、扫描续跑、检测报告和顺序／随机读写测速。兼容 HDD、SATA SSD、NVMe SSD，数据保存在本机。
+desc=fnOS 硬盘健康与性能检测工具，支持 eMMC 寿命、SSD 耐久度、SMART 信息、快速与全盘扫描、异常扇区定位、扫描续跑、检测报告和顺序／随机读写测速。兼容 HDD、SATA SSD、NVMe SSD 和 eMMC，数据保存在本机。
 source=thirdparty
 maintainer=情深深雨蒙蒙
 maintainer_url=https://github.com/yueqihe
@@ -15,4 +15,4 @@ os_min_version=1.1.3100
 ctl_stop=true
 checkport=false
 disable_authorization_path=true
-changelog=纠正应用包及入口图标的尺寸配置，提供两种尺寸的动态图标；改用支持开发者证书签名的 fnpack 打包。
+changelog=eMMC 改为显示 A／B 剩余耐久度区间，原始字段 0x01 显示剩余 90–100%；补充读取 eMMC 型号与固件版本，保留原始寿命字段及备用块告警。
