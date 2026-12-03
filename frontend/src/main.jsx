@@ -453,7 +453,7 @@ function DiskDetails({ disk, showHealth = true, smartCache }) {
         <div><dt>当前温度</dt><dd>{Number.isFinite(disk.temperatureC) ? `${disk.temperatureC} °C` : "-"}</dd></div>
         <div><dt>通电时间</dt><dd>{formatPowerOnTime(disk.powerOnHours)}</dd></div>
         <div><dt>通电次数</dt><dd>{Number.isFinite(disk.powerCycles) ? `${formatInteger(disk.powerCycles)} 次` : "-"}</dd></div>
-        <div><dt>累计写入</dt><dd>{formatBytes(disk.bytesWritten)}</dd></div>
+        <div><dt>累计写入</dt><dd data-tooltip={disk.bytesWrittenSource || "设备未提供可识别单位的累计写入数据"}>{Number.isFinite(disk.bytesWritten) ? (disk.bytesWritten === 0 ? "0 B" : formatBytes(disk.bytesWritten)) : "未提供"}</dd></div>
         <div><dt>{disk.rotational ? "寿命预估" : "耐久度剩余"}</dt><dd className={wearUsed >= 100 ? "value-danger" : ""} data-tooltip={wearHint}>{wearRemaining}</dd></div>
       </dl>}
       {criticalRows.length > 0 && <div className="critical-metrics">
@@ -626,7 +626,7 @@ function ScanRepairSummary({ job }) {
   );
 }
 
-function TaskSetup({ mode, scanMode, setScanMode, scanExactSectors, setScanExactSectors, scanDeepLocate, setScanDeepLocate, scanSelfTest, setScanSelfTest, scanRepair, setScanRepair, scanRepairAfterMs, setScanRepairAfterMs, speedConfig, setSpeedConfig, health, onStart, onCancel, activeJob, resultJob, submitting, checkingResume, cancelPending, targetAvailable, disk, speedTarget, startBlockedReason }) {
+function TaskSetup({ mode, scanMode, setScanMode, scanExactSectors, setScanExactSectors, scanDeepLocate, setScanDeepLocate, scanSelfTest, setScanSelfTest, scanRepair, setScanRepair, scanRepairAfterMs, setScanRepairAfterMs, speedConfig, setSpeedConfig, health, onStart, onCancel, activeJob, submitting, checkingResume, cancelPending, targetAvailable, disk, speedTarget, startBlockedReason }) {
   const [etaClock, setEtaClock] = useState(() => Date.now());
   const scanAvailable = health?.capabilities?.scan === true;
   const speedAvailable = scanAvailable && health?.capabilities?.fio === true;
@@ -753,10 +753,10 @@ function TaskSetup({ mode, scanMode, setScanMode, scanExactSectors, setScanExact
             <Select className="scan-probe-mode" aria-label="异常定位预算" value={scanDeepLocate ? "deep" : "standard"} onValueChange={value => setScanDeepLocate(value === "deep")} data-tooltip="每个异常范围：标准最多 256 次／15 秒内提交新请求；深入最多 4096 次／2 分钟。已提交的读取仍需等待设备返回。"
               options={[{ value: "standard", label: "标准定位" }, { value: "deep", label: "深入定位" }]} />
             <div className="scan-repair-option">
-              <ImmediateTooltip text={repairBlockedReason ? `修复慢扇区不可用：${repairBlockedReason}` : ""} focusable={Boolean(repairBlockedReason)}>
+              <ImmediateTooltip text={repairBlockedReason ? `修复坏扇区不可用。${repairBlockedReason}` : ""} focusable={Boolean(repairBlockedReason)}>
                 <label className={repairBlockedReason ? "disabled" : ""}>
                   <input type="checkbox" checked={scanRepair} disabled={Boolean(repairBlockedReason)} aria-describedby={repairBlockedReason ? "scan-repair-blocked-reason" : undefined} onChange={(event) => setScanRepair(event.target.checked)} />
-                  <span>修复慢扇区</span>
+                  <span>修复坏扇区</span>
                 </label>
               </ImmediateTooltip>
               {repairEnabled && <label className="scan-repair-threshold">
@@ -765,8 +765,7 @@ function TaskSetup({ mode, scanMode, setScanMode, scanExactSectors, setScanExact
                 <span>ms</span>
               </label>}
             </div>
-            {repairBlockedReason && <span id="scan-repair-blocked-reason" className="sr-only">修复慢扇区不可用：{repairBlockedReason}</span>}
-            {!resultJob?.options?.scanRepairFrom && <ScanRepairSummary job={resultJob} />}
+            {repairBlockedReason && <span id="scan-repair-blocked-reason" className="sr-only">修复坏扇区不可用。{repairBlockedReason}</span>}
           </fieldset>
         )}
         {repairEnabled && !repairThresholdValid && <p id="scan-repair-error" className="scan-repair-error value-danger" role="alert">请输入 1～60000 的整数。</p>}
@@ -1399,13 +1398,14 @@ function ScanBlockMap({ job, onOpenHistory, onRepairRecords, repairDisabledReaso
         <div className="scan-detail-actions">
           <button type="button" className="scan-detail-button" aria-haspopup="dialog" onClick={() => setSummaryView("overview")}>扫描详情</button>
           {job.type === "scan" && <button type="button" className={`scan-detail-button${issueCount > 0 ? " value-danger" : ""}`} aria-haspopup="dialog" onClick={() => setSummaryView("issues")}>异常明细{issueCount > 0 ? ` · ${formatInteger(issueCount)}` : ""}</button>}
+          {job.type === "scan" && job.options?.scanRepair === true && <button type="button" className="scan-detail-button" aria-haspopup="dialog" onClick={() => setSummaryView("repair")}>修复明细</button>}
           <button type="button" className={`scan-detail-button${evidenceHasWarnings ? " value-danger" : ""}`} aria-haspopup="dialog" onClick={() => setSummaryView("evidence")}>SMART／日志{evidenceHasWarnings ? " · 告警" : ""}</button>
           {job.type === "scan" && job.status === "completed" && <ImmediateTooltip text={repairDisabledReason || "按本次扫描保存的准确慢读地址修复"} focusable={Boolean(repairDisabledReason)}><button type="button" className="scan-detail-button" disabled={Boolean(repairDisabledReason)} aria-haspopup="dialog" onClick={() => onRepairRecords(job)}>修复慢区</button></ImmediateTooltip>}
           <HistoryTrigger onOpen={onOpenHistory} inline />
         </div>
       </div>
       {stats.issueWarning && <div className="inline-alert warning" role="alert"><AlertTriangle size={16} /><span>{stats.issueWarning}</span></div>}
-      {summaryView && <ScanResultDialog title={{ overview: "扫描详情", issues: "异常明细", evidence: "SMART／日志" }[summaryView]} className={summaryView === "issues" ? "scan-issues-dialog" : "scan-report-dialog"} onClose={() => setSummaryView(null)} reportUrl={reportUrl}>
+      {summaryView && <ScanResultDialog title={{ overview: "扫描详情", issues: "异常明细", repair: "修复明细", evidence: "SMART／日志" }[summaryView]} className={summaryView === "issues" ? "scan-issues-dialog" : "scan-report-dialog"} onClose={() => setSummaryView(null)} reportUrl={reportUrl}>
         {summaryView !== "issues" && <ScanReportContext job={job} />}
         {summaryView === "overview" && <div className="scan-overview">
           <dl className="scan-overview-metrics">
@@ -1442,6 +1442,7 @@ function ScanBlockMap({ job, onOpenHistory, onRepairRecords, repairDisabledReaso
         {summaryView === "issues" && (issueCount > 0
           ? <ScanIssueBrowser key={job.id} job={job} />
           : <p className="scan-record-note">{job.status === "idle" ? "尚未开始扫描，暂无异常明细。" : "本次扫描尚未记录到异常。"}</p>)}
+        {summaryView === "repair" && <ScanRepairSummary job={job} />}
         {summaryView === "evidence" && (hasEvidence
           ? <ScanEvidenceDetails diagnostics={diagnostics} status={job.status} />
           : <div className="scan-report-callout"><Info size={19} aria-hidden="true" /><div><strong>{job.status === "idle" ? "尚未开始扫描" : "未记录健康信息"}</strong><p>{job.status === "idle" ? "开始扫描后，在这里查看本次 SMART／日志。" : "此记录没有可用的 SMART／日志，无法进行扫描前后对比。"}</p></div></div>)}
@@ -2084,13 +2085,15 @@ function RunningTasks({ disks, storageSpaces, jobs, selectedId, onSelect, onCanc
     <div className="running-task-list">
       {jobs.map(job => {
         const stopping = job.status === "cancelling" || cancellingIds.has(job.id);
-        const label = job.type === "speed" ? "测速" : job.options?.scanRepairFrom ? "修复" : "扫描";
+        const selfTest = job.result?.diagnostics?.selfTest;
+        const selfTesting = job.type === "scan" && job.options?.scanSelfTest === true && selfTest?.state === "running";
+        const label = selfTesting ? "固件自检" : (job.type === "speed" ? "测速" : job.options?.scanRepairFrom ? "修复" : "扫描");
         const model = jobDiskModel(job, disks, storageSpaces).text;
-        const progress = Math.max(0, Math.min(100, Number(job.progress) || 0));
+        const progress = Math.max(0, Math.min(100, Number(selfTesting ? selfTest.percent : job.progress) || 0));
         return <div className={`running-task${selectedId === job.id ? " selected" : ""}`} key={job.id}>
           <button type="button" className="running-task-view" disabled={locked} aria-pressed={selectedId === job.id} aria-label={`查看 ${model}（${job.device}）${label}`} data-tooltip={`${model} · ${job.device}\n${job.phase || label}`} onClick={() => onSelect(job)}>
             <span className="running-task-name"><span className="running-task-model">{model}</span><small>{stopping ? "正在停止" : label}</small></span>
-            <span className="running-task-progress"><progress aria-label={`${model}（${job.device}）${label}进度`} max="100" value={progress} /><span>{progress.toFixed(1)}%</span></span>
+            <span className="running-task-progress"><progress aria-label={`${model}（${job.device}）${label}进度`} max="100" value={progress} /><span>{progress.toFixed(selfTesting ? 0 : 1)}%</span></span>
           </button>
           <button type="button" className="running-task-stop" aria-label={`停止 ${model}（${job.device}）的任务`} disabled={stopping || locked} data-tooltip={stopping ? "正在等待设备请求结束" : `停止 ${model}（${job.device}）的任务`} onClick={() => onCancel(job.id)}>
             {stopping ? <LoaderCircle className="spin" size={16} aria-hidden="true" /> : <CircleStop size={16} aria-hidden="true" />}
@@ -2968,7 +2971,6 @@ function App() {
                   onStart={startTask}
                   onCancel={cancelJob}
                   activeJob={activeJob}
-                  resultJob={shownJob}
                   submitting={creatingJob || checkingResume}
                   checkingResume={checkingResume}
                   cancelPending={cancellingJobIds.has(activeJob?.id)}

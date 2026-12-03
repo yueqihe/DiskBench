@@ -29,8 +29,21 @@
         ]
       },
       {
+        "type": "radio",
+        "field": "wizard_repair_backup_action",
+        "label": "修复原始数据备份",
+        "initValue": "keep",
+        "options": [
+          { "label": "保留备份（推荐，供后续核对和数据恢复）", "value": "keep" },
+          { "label": "删除备份（原始扇区数据将永久删除，无法恢复）", "value": "delete" }
+        ],
+        "rules": [
+          { "required": true, "message": "请选择保留或删除修复备份。" }
+        ]
+      },
+      {
         "type": "tips",
-        "helpText": "此选项只处理 Disk Bench 的检测记录，不会删除硬盘上的个人文件。慢扇区修复产生的原始数据备份会继续保留在应用数据目录的 repair-backups 中，不随历史记录删除；请在确认不再需要后手动处理。"
+        "helpText": "历史记录与修复备份分别处理，默认均保留。修复备份可能含有原始用户数据；确认不再需要恢复材料后再选择删除。清理仅针对 Disk Bench 的应用数据，不会删除被测硬盘上的个人文件。"
       }
     ]
   }

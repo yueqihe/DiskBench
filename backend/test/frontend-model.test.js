@@ -362,7 +362,7 @@ test("speed targets use raw I/O whenever no filesystem or storage space is recog
     disk({ path: "/dev/sdc", model: "Partitioned", mountpoints: [], hasPartitions: false, partitionTable: "gpt", partitionTableUnknown: false })
   ], [space]);
   assert.equal(targets.find((target) => target.key === "filesystem:/vol1").type, "filesystem");
-  assert.equal(targets.find((target) => target.key === "raw:/dev/sda").disabledReason.includes("文件测速"), true);
+  assert.equal(targets.find((target) => target.key === "raw:/dev/sda").disabledReason, "有文件系统，无法底层测速。请先备份数据，删除存储空间 1，再重试。");
   assert.equal(targets.find((target) => target.key === "raw:/dev/sdb").disabledReason, "");
   assert.equal(targets.find((target) => target.key === "raw:/dev/sdc").disabledReason, "");
   assert.equal(rawSpeedDiskBlockedReason(disk({ path: "/dev/sdd", hasPartitions: true, partitionTableUnknown: true, fileSystems: [] })), "");

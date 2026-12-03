@@ -126,6 +126,31 @@ func TestSlowRepairBacksUpOriginalBeforeWritingOnlyTheSlowRequest(t *testing.T) 
 	}
 }
 
+func TestRepairCapacityLimitsStopBeforeAnyDeviceWrite(t *testing.T) {
+	for _, scenario := range []string{"quota", "free-space", "symlink"} {
+		t.Run(scenario, func(t *testing.T) {
+			m, job, h, source, region := repairFixture(t)
+			switch scenario {
+			case "quota":
+				m.repairBackupUsageLoaded = true
+				m.repairBackupBytes = repairBackupLimitBytes
+			case "free-space":
+				m.repairFreeBytes = func(string) (int64, error) { return repairBackupReserveBytes, nil }
+			case "symlink":
+				if err := os.Symlink(t.TempDir(), filepath.Join(m.dataDir, "repair-backups")); err != nil {
+					t.Skipf("symlinks unavailable: %v", err)
+				}
+			}
+			if err := m.repairSlowRequests(job, &job.Result.(*ScanResult).Map[0], h, source, 0, &region); err == nil {
+				t.Fatal("unsafe backup accepted")
+			}
+			if h.writes.Load() != 0 || !bytes.Equal(h.data, source) {
+				t.Fatal("device written without a safe durable backup")
+			}
+		})
+	}
+}
+
 func TestRepairNeverWritesBelowThresholdOrIncompleteOrChangedData(t *testing.T) {
 	for _, scenario := range []string{"disabled", "equal_threshold", "read_error", "incomplete", "changed_data"} {
 		t.Run(scenario, func(t *testing.T) {

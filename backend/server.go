@@ -49,6 +49,9 @@ type apiServer struct {
 	prefix           string
 	publicDir        string
 	logger           logger
+	inventoryFn      func() (diskInventory, error)
+	smartReportFn    func(string) (SmartReport, error)
+	capabilitiesFn   func() (map[string]interface{}, error)
 }
 
 type apiServerOptions struct {
@@ -63,6 +66,9 @@ type apiServerOptions struct {
 	Prefix         string
 	PublicDir      string
 	Logger         logger
+	Inventory      func() (diskInventory, error)
+	SmartReport    func(string) (SmartReport, error)
+	Capabilities   func() (map[string]interface{}, error)
 }
 
 func newAPIServer(options apiServerOptions) *apiServer {
@@ -98,6 +104,9 @@ func newAPIServer(options apiServerOptions) *apiServer {
 		prefix:           prefix,
 		publicDir:        options.PublicDir,
 		logger:           logger,
+		inventoryFn:      options.Inventory,
+		smartReportFn:    options.SmartReport,
+		capabilitiesFn:   options.Capabilities,
 	}
 }
 
@@ -514,6 +523,15 @@ func (a *apiServer) handleApi(w http.ResponseWriter, r *http.Request, pathname s
 			a.apiError(w, newJobError("请指定一个有效的物理磁盘路径", "INVALID_ARGUMENT", 400))
 			return
 		}
+		if a.smartReportFn != nil {
+			report, err := a.smartReportFn(devices[0])
+			if err != nil {
+				a.apiError(w, mapJobError(err))
+				return
+			}
+			a.json(w, 200, map[string]interface{}{"smart": report})
+			return
+		}
 		disks := a.mockDisks
 		if !a.mockDev {
 			var err error
@@ -656,6 +674,14 @@ func (a *apiServer) handleApi(w http.ResponseWriter, r *http.Request, pathname s
 			"mock":           a.mockDev,
 			"recordedRepair": true,
 		}
+		if a.capabilitiesFn != nil {
+			var err error
+			capabilities, err = a.capabilitiesFn()
+			if err != nil {
+				a.apiError(w, mapJobError(err))
+				return
+			}
+		}
 		username := r.Header.Get("X-Trim-Username")
 		if a.localDev {
 			username = "local-dev"
@@ -674,6 +700,15 @@ func (a *apiServer) handleApi(w http.ResponseWriter, r *http.Request, pathname s
 		return
 
 	case pathname == "/api/disks":
+		if a.inventoryFn != nil {
+			inventory, err := a.inventoryFn()
+			if err != nil {
+				a.apiError(w, mapJobError(err))
+				return
+			}
+			a.json(w, 200, inventory)
+			return
+		}
 		var disks []Disk
 		var spaces []StorageSpace
 		storageWarning := ""

@@ -742,34 +742,38 @@ func cloneJobLocked(job *Job) *Job {
 }
 
 type JobManager struct {
-	scanProbeTimeout time.Duration
-	scanProbeLimit   int
-	scanActivityFn   func(string) (ScanActivity, error)
-	mu               sync.Mutex
-	dataDir          string
-	jobsDir          string
-	jobs             map[string]*Job
-	processes        map[string]ddProcess
-	handles          map[string]ReadHandle
-	cancels          map[string]*jobCancel
-	closedHandles    map[ReadHandle]bool
-	handleCloseDone  map[ReadHandle]chan struct{}
-	scanReadTimeout  time.Duration
-	lastPersisted    map[string]time.Time
-	resolveDisk      func(string) (*Disk, error)
-	resolveSpace     func(string) (*StorageSpace, error)
-	findExecutable   func(string) string
-	openFn           readOpener
-	openRepairFn     func(string) (RepairHandle, error)
-	spawnFn          ddSpawner
-	delayFn          func(time.Duration)
-	wakeDiskFn       func(Disk) error
-	scanEvidenceFn   func(Disk) ScanEvidence
-	nowFn            func() time.Time
-	logger           logger
-	mock             bool
-	stopped          bool
-	nextHistoryOrder int
+	repairBackupMu          sync.Mutex
+	repairBackupBytes       int64
+	repairBackupUsageLoaded bool
+	repairFreeBytes         func(string) (int64, error)
+	scanProbeTimeout        time.Duration
+	scanProbeLimit          int
+	scanActivityFn          func(string) (ScanActivity, error)
+	mu                      sync.Mutex
+	dataDir                 string
+	jobsDir                 string
+	jobs                    map[string]*Job
+	processes               map[string]ddProcess
+	handles                 map[string]ReadHandle
+	cancels                 map[string]*jobCancel
+	closedHandles           map[ReadHandle]bool
+	handleCloseDone         map[ReadHandle]chan struct{}
+	scanReadTimeout         time.Duration
+	lastPersisted           map[string]time.Time
+	resolveDisk             func(string) (*Disk, error)
+	resolveSpace            func(string) (*StorageSpace, error)
+	findExecutable          func(string) string
+	openFn                  readOpener
+	openRepairFn            func(string) (RepairHandle, error)
+	spawnFn                 ddSpawner
+	delayFn                 func(time.Duration)
+	wakeDiskFn              func(Disk) error
+	scanEvidenceFn          func(Disk) ScanEvidence
+	nowFn                   func() time.Time
+	logger                  logger
+	mock                    bool
+	stopped                 bool
+	nextHistoryOrder        int
 }
 
 type JobManagerOptions struct {
@@ -3493,7 +3497,7 @@ func (m *JobManager) runSpeed(job *Job, sampleMiB, runs int64, speedPosition, sp
 			if handle != nil {
 				m.closeHandle(handle)
 			}
-			if err := os.Remove(temporaryPath); err != nil && !os.IsNotExist(err) {
+			if err := cleanupBenchmarkFile(opened, temporaryPath); err != nil {
 				m.logger.Errorf("[diskbench] 删除测速临时文件失败 (%v)", err)
 			}
 		}()
@@ -3503,13 +3507,7 @@ func (m *JobManager) runSpeed(job *Job, sampleMiB, runs int64, speedPosition, sp
 		if err := m.prepareBenchmarkFile(handle, job, benchmarkSize); err != nil {
 			return err
 		}
-		m.mu.Lock()
-		if m.handles[job.ID] == handle {
-			delete(m.handles, job.ID)
-		}
-		m.mu.Unlock()
-		m.closeHandle(handle)
-		handle = nil
+		// Keep the anonymous inode open while fio uses its descriptor path.
 	}
 
 	fioPath := m.findExecutable("fio")
@@ -3760,15 +3758,22 @@ func (m *JobManager) runBenchmark(handle WriteHandle, job *Job, spec benchmarkSp
 
 func (m *JobManager) awaitOpenBenchmark(job *Job, directIO bool) (WriteHandle, string, error) {
 	temporaryPath := filepath.Join(job.Device, ".diskbench-benchmark-"+job.ID)
-	openFn := func() (WriteHandle, error) {
-		return openBenchmarkFile(temporaryPath, directIO)
+	openFn := func() (WriteHandle, string, error) {
+		handle, path, err := openRuntimeBenchmarkFile(temporaryPath, directIO)
+		if err == nil {
+			if _, checkErr := m.assertStorageIdentity(job); checkErr != nil {
+				m.closeHandle(handle)
+				_ = cleanupBenchmarkFile(handle, path)
+				return nil, "", checkErr
+			}
+		}
+		return handle, path, err
 	}
 	m.mu.Lock()
 	cancel, hasCancel := m.cancels[job.ID]
 	m.mu.Unlock()
 	if !hasCancel {
-		handle, err := openFn()
-		return handle, temporaryPath, err
+		return openFn()
 	}
 	select {
 	case <-cancel.ctx.Done():
@@ -3777,12 +3782,13 @@ func (m *JobManager) awaitOpenBenchmark(job *Job, directIO bool) (WriteHandle, s
 	}
 	type result struct {
 		handle WriteHandle
+		path   string
 		err    error
 	}
 	ch := make(chan result, 1)
 	go func() {
-		h, err := openFn()
-		ch <- result{handle: h, err: err}
+		h, path, err := openFn()
+		ch <- result{handle: h, path: path, err: err}
 	}()
 	select {
 	case <-cancel.ctx.Done():
@@ -3790,12 +3796,12 @@ func (m *JobManager) awaitOpenBenchmark(job *Job, directIO bool) (WriteHandle, s
 			r := <-ch
 			if r.handle != nil {
 				m.closeHandle(r.handle)
-				_ = os.Remove(temporaryPath)
+				_ = cleanupBenchmarkFile(r.handle, r.path)
 			}
 		}()
 		return nil, temporaryPath, errCancelled
 	case r := <-ch:
-		return r.handle, temporaryPath, r.err
+		return r.handle, r.path, r.err
 	}
 }
 

@@ -103,6 +103,8 @@ func TestSafeStorageMountPathRejectsRootAndTraversal(t *testing.T) {
 	for value, want := range map[string]bool{
 		"/vol1": true, "/media/USB Disk": true, "/": false, "relative": false,
 		"/media/../etc": false, "/media/disk\nother": false, "/dev/sda": false, "/proc/data": false,
+		"/etc": false, "/etc/storage": false, "/root/data": false, "/usr/local": false,
+		"/var": false, "/var/lib/data": false, "/tmp": true, "/var/tmp": true,
 	} {
 		if got := safeStorageMountPath(value); got != want {
 			t.Errorf("safeStorageMountPath(%q) = %v, want %v", value, got, want)

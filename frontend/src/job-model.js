@@ -469,11 +469,14 @@ export function storageSpaceLabel(space) {
 export function rawSpeedDiskBlockedReason(disk, storageSpaces = []) {
   if (!record(disk) || !text(disk.path)) return "磁盘信息无效";
   const spaces = storageSpacesForDisk(storageSpaces, disk);
-  if (spaces.length > 0) return `由 ${spaces.map(storageSpaceLabel).filter(Boolean).join("、")} 提供文件测速`;
+  if (spaces.some((space) => space.isSystem === true)) return "系统盘无法底层测速，可进行文件测速";
   if (disk.isSystem === true) return "系统盘不能执行底层测速";
+  const volumes = spaces.filter((space) => /^\/vol\d+$/.test(text(space.path))).map(storageSpaceLabel);
+  if (volumes.length > 0) return `有文件系统，无法底层测速。请先备份数据，删除${volumes.join("、")}，再重试。`;
+  if (spaces.length > 0) return "磁盘已挂载，无法底层测速。可进行文件测速。";
   if (disk.readOnly === true) return "磁盘为只读状态";
-  if (Array.isArray(disk.mountpoints) && disk.mountpoints.some((mountpoint) => text(mountpoint))) return "磁盘仍处于挂载状态";
-  if (Array.isArray(disk.fileSystems) && disk.fileSystems.some((fileSystem) => text(fileSystem))) return "磁盘仍包含文件系统或阵列签名";
+  if (Array.isArray(disk.mountpoints) && disk.mountpoints.some((mountpoint) => text(mountpoint))) return "磁盘仍处于挂载状态，无法底层测速";
+  if (Array.isArray(disk.fileSystems) && disk.fileSystems.some((fileSystem) => text(fileSystem))) return "有文件系统或阵列签名，无法底层测速";
   return "";
 }
 

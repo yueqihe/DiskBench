@@ -13,6 +13,10 @@ case "${wizard_history_action:-keep}" in
   keep|delete) ;;
   *) uninstall_error "请选择保留或删除历史记录。"; exit 1 ;;
 esac
+case "${wizard_repair_backup_action:-keep}" in
+  keep|delete) ;;
+  *) uninstall_error "请选择保留或删除修复备份。"; exit 1 ;;
+esac
 
 # Finish persisting interrupted task state. fnOS retains var; an explicit
 # deletion is handled later in uninstall_callback, after package removal.

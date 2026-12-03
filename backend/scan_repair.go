@@ -6,12 +6,16 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"math"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
 )
+
+const repairBackupLimitBytes = int64(8 * 1024 * 1024 * 1024)
+const repairBackupReserveBytes = int64(1024 * 1024 * 1024)
 
 // Repair writes only successfully read original bytes, never a test pattern.
 type RepairHandle interface {
@@ -185,13 +189,46 @@ func (m *JobManager) recordRepairEvent(job *Job, cell *ScanCell, read ScanReadLa
 // Keep original bytes after history deletion/pruning. Metadata identifies the
 // disk and exact byte ranges; the UI/report never embeds disk content.
 func (m *JobManager) saveRepairBackup(job *Job, read ScanReadLatency, original []byte) (string, error) {
+	m.repairBackupMu.Lock()
+	defer m.repairBackupMu.Unlock()
 	if !jobIDPattern.MatchString(job.ID) {
 		return "", errors.New("修复任务 ID 无效")
 	}
 	root := filepath.Join(m.dataDir, "repair-backups")
 	dir := filepath.Join(root, job.ID)
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		return "", err
+	for _, path := range []string{root, dir} {
+		if err := os.Mkdir(path, 0700); err != nil && !os.IsExist(err) {
+			return "", err
+		}
+		info, err := os.Lstat(path)
+		if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+			return "", errors.New("修复备份目录无效，已停止写回")
+		}
+	}
+	if !m.repairBackupUsageLoaded {
+		var total int64
+		if err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if entry.Type()&os.ModeSymlink != 0 {
+				return errors.New("修复备份中存在符号链接，已停止写回")
+			}
+			if !entry.IsDir() {
+				info, err := entry.Info()
+				if err != nil {
+					return err
+				}
+				if !info.Mode().IsRegular() {
+					return errors.New("修复备份中存在异常文件")
+				}
+				total += info.Size()
+			}
+			return nil
+		}); err != nil {
+			return "", err
+		}
+		m.repairBackupBytes, m.repairBackupUsageLoaded = total, true
 	}
 	metadata, err := json.Marshal(struct {
 		Version int          `json:"version"`
@@ -203,12 +240,37 @@ func (m *JobManager) saveRepairBackup(job *Job, read ScanReadLatency, original [
 	if err != nil {
 		return "", err
 	}
+	metaPath := filepath.Join(dir, "metadata.json")
+	_, metaErr := os.Lstat(metaPath)
+	if metaErr != nil && !os.IsNotExist(metaErr) {
+		return "", metaErr
+	}
+	needed := int64(len(original))
+	if os.IsNotExist(metaErr) {
+		needed += int64(len(metadata))
+	}
+	if needed > repairBackupLimitBytes-m.repairBackupBytes {
+		return "", errors.New("修复备份已达到 8 GiB 上限，请清理不再需要的备份后重启应用；本次未写回")
+	}
+	freeFn := m.repairFreeBytes
+	if freeFn == nil {
+		freeFn = filesystemFreeBytes
+	}
+	free, err := freeFn(m.dataDir)
+	if err != nil {
+		return "", fmt.Errorf("无法核对修复备份可用空间：%w", err)
+	}
+	if free < needed+repairBackupReserveBytes {
+		return "", errors.New("修复备份空间不足，需保留至少 1 GiB；本次未写回")
+	}
 	writeOnce := func(path string, data []byte) error {
 		f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 		if err != nil {
 			return err
 		}
-		_, err = f.Write(data)
+		n, writeErr := f.Write(data)
+		m.repairBackupBytes += int64(n)
+		err = writeErr
 		if err == nil {
 			err = f.Sync()
 		}
@@ -218,13 +280,10 @@ func (m *JobManager) saveRepairBackup(job *Job, read ScanReadLatency, original [
 		}
 		return err
 	}
-	metaPath := filepath.Join(dir, "metadata.json")
-	if _, err := os.Stat(metaPath); os.IsNotExist(err) {
+	if os.IsNotExist(metaErr) {
 		if err := writeOnce(metaPath, metadata); err != nil {
 			return "", err
 		}
-	} else if err != nil {
-		return "", err
 	}
 	name := fmt.Sprintf("%d-%d.bin", read.Offset, read.Bytes)
 	if err := writeOnce(filepath.Join(dir, name), original); err != nil {

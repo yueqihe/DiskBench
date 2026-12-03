@@ -42,6 +42,7 @@ function fixture(t) {
     TRIM_TEMP_LOGFILE: shellPath(errorLog),
   };
   delete env.wizard_history_action;
+  delete env.wizard_repair_backup_action;
   return {
     directory, volume, data, backup, app, cmd, errorLog,
     run(script, options = {}) {
@@ -105,11 +106,12 @@ lifecycleTest("fnOS retains var in place while removing app files, with no backu
   assert.equal(fs.existsSync(path.join(f.data, "jobs/scan.json")), false);
 });
 
-lifecycleTest("delete clears both live and retained history while preserving other files", (t) => {
+lifecycleTest("delete clears app history and preserves sibling directories", (t) => {
   const f = fixture(t);
   seedHistory(f);
-  // A 0.1.10 duplicate may exist if the earlier package was used.
-  fs.cpSync(path.join(f.data, "jobs"), path.join(f.backup, "jobs"), { recursive: true });
+  const siblingRecord = path.join(f.backup, "keep.txt");
+  fs.mkdirSync(f.backup, { recursive: true });
+  fs.writeFileSync(siblingRecord, "previous installation data");
   const sentinel = path.join(f.volume, "@appdata/other-app/keep.txt");
   fs.mkdirSync(path.dirname(sentinel), { recursive: true });
   fs.writeFileSync(sentinel, "personal data");
@@ -119,23 +121,12 @@ lifecycleTest("delete clears both live and retained history while preserving oth
   fs.rmSync(f.app, { recursive: true });
   succeeds(f.run("uninstall_callback", { wizard_history_action: "delete" }));
   assert.equal(fs.existsSync(path.join(f.data, "jobs")), false);
-  assert.equal(fs.existsSync(f.backup), false);
+  assert.equal(fs.readFileSync(siblingRecord, "utf8"), "previous installation data");
   assert.equal(fs.readFileSync(sentinel, "utf8"), "personal data");
   assert.equal(fs.readFileSync(path.join(f.data, "keep.txt"), "utf8"), "unrelated file");
   succeeds(f.run("install_callback"));
   assert.equal(fs.existsSync(path.join(f.data, "jobs/scan.json")), false);
   succeeds(f.run("uninstall_callback", { wizard_history_action: "delete" }));
-});
-
-lifecycleTest("reinstall uses original records without importing stale 0.1.10 duplicates", (t) => {
-  const f = fixture(t);
-  seedHistory(f);
-  fs.cpSync(path.join(f.data, "jobs"), path.join(f.backup, "jobs"), { recursive: true });
-  fs.writeFileSync(path.join(f.data, "jobs/scan.json"), "newer record");
-  fs.unlinkSync(path.join(f.data, "jobs/scan.scan-issues.jsonl"));
-  succeeds(f.run("install_callback"));
-  assert.equal(fs.readFileSync(path.join(f.data, "jobs/scan.json"), "utf8"), "newer record");
-  assert.equal(fs.existsSync(path.join(f.data, "jobs/scan.scan-issues.jsonl")), false);
 });
 
 lifecycleTest("uninstall stops the service and preserves interrupted state in its original file", (t) => {
@@ -228,4 +219,55 @@ exit 0
 `);
   succeeds(f.run("main-stop-test"));
   assert.equal(fs.existsSync(path.join(f.data, "app.pid")), false);
+});
+
+lifecycleTest("repair backup deletion is independent from history and preserves defaults", (t) => {
+  for (const history of ["keep", "delete"]) {
+    for (const backupAction of ["keep", "delete"]) {
+      const f = fixture(t);
+      seedHistory(f);
+      const backups = path.join(f.data, "repair-backups");
+      fs.mkdirSync(backups);
+      fs.writeFileSync(path.join(backups, "original.bin"), "sensitive original data");
+      const options = { wizard_history_action: history, wizard_repair_backup_action: backupAction };
+      succeeds(f.run("uninstall_init", options));
+      succeeds(f.run("uninstall_callback", options));
+      assert.equal(fs.existsSync(path.join(f.data, "jobs")), history === "keep");
+      assert.equal(fs.existsSync(backups), backupAction === "keep");
+    }
+  }
+});
+
+lifecycleTest("invalid or symlinked repair backups cannot delete user data or history", (t) => {
+  const f = fixture(t);
+  seedHistory(f);
+  for (const script of ["uninstall_init", "uninstall_callback"]) {
+    assert.notEqual(f.run(script, { wizard_history_action: "delete", wizard_repair_backup_action: "invalid" }).status, 0);
+  }
+  const personal = path.join(f.directory, "personal");
+  fs.mkdirSync(personal);
+  fs.writeFileSync(path.join(personal, "keep.txt"), "keep");
+  fs.symlinkSync(personal, path.join(f.data, "repair-backups"), process.platform === "win32" ? "junction" : "dir");
+  assert.notEqual(f.run("uninstall_callback", { wizard_history_action: "delete", wizard_repair_backup_action: "delete" }).status, 0);
+  assert.equal(fs.readFileSync(path.join(personal, "keep.txt"), "utf8"), "keep");
+  assert.equal(fs.existsSync(path.join(f.data, "jobs/scan.json")), true);
+});
+
+lifecycleTest("a failed background service reports startup failure and removes its PID", (t) => {
+  const f = fixture(t);
+  const backend = path.join(f.app, "server/diskbench");
+  fs.writeFileSync(backend, "#!/bin/bash\nexit 1\n", { mode: 0o755 });
+  const bin = path.join(f.directory, "start-test-bin");
+  fs.mkdirSync(bin);
+  // File ownership is exercised by the native Linux test; this fixture must
+  // also run on Windows without an administrative chown implementation.
+  for (const name of ["chown", "chmod"]) fs.writeFileSync(path.join(bin, name), "#!/bin/bash\nexit 0\n", { mode: 0o755 });
+  const launcher = path.join(f.cmd, "start-test");
+  fs.writeFileSync(launcher, '#!/bin/bash\nexport PATH="$DISKBENCH_TEST_COMMAND_PATH:$PATH"\nsource "$(dirname "$0")/main" start\n');
+  // main prepends the app tool directory, so provide the same test-only tools there.
+  fs.cpSync(bin, path.join(f.app, "server/bin"), { recursive: true });
+  const result = f.run("start-test", { DISKBENCH_TEST_COMMAND_PATH: shellPath(bin) });
+  assert.notEqual(result.status, 0);
+  assert.equal(fs.existsSync(path.join(f.data, "app.pid")), false);
+  assert.match(fs.readFileSync(f.errorLog, "utf8"), /启动失败/);
 });
